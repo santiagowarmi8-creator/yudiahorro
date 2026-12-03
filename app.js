@@ -32,7 +32,7 @@ const MONTHS = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto
 const blank = () => ({
   version: 1,
   settings: { nombre1: 'Warmi', nombre2: 'Yudith', moneda: 'DOP', tasa: 63, theme: 'dark', pin: '', efectivo: 0, fondoMeses: 6, fondoAhorrado: 0, ejemplo: false },
-  ingresos: [], gastos: [], presupuestos: {}, inversiones: [], rifas: [], metas: [], deudas: [], pagos: [], modelos: [], mcPagos: []
+  ingresos: [], gastos: [], presupuestos: {}, inversiones: [], rifas: [], metas: [], deudas: [], pagos: [], modelos: [], mcPagos: [], avisos: []
 });
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || 'null') || {}); S.settings = Object.assign(blank().settings, S.settings); }
@@ -111,7 +111,7 @@ function form(title, fields, vals = {}, onSave, extraBtns = '') {
     const cls = fd.full ? 'full' : '';
     if (fd.type === 'select') return `<label class="${cls}">${fd.label}<select name="${fd.k}">${opts(fd.options, v)}</select></label>`;
     if (fd.type === 'check') return `<label class="check ${cls}"><input type="checkbox" name="${fd.k}" ${v ? 'checked' : ''}> ${fd.label}</label>`;
-    if (fd.type === 'textarea') return `<label class="full">${fd.label}<textarea name="${fd.k}" rows="2">${esc(v)}</textarea></label>`;
+    if (fd.type === 'textarea') return `<label class="full">${fd.label}<textarea name="${fd.k}" rows="2" ${fd.req ? 'required' : ''} placeholder="${esc(fd.ph || '')}">${esc(v)}</textarea></label>`;
     return `<label class="${cls}">${fd.label}<input name="${fd.k}" type="${fd.type || 'text'}" ${fd.type === 'number' ? 'step="any" inputmode="decimal"' : ''} value="${esc(v)}" ${fd.req ? 'required' : ''} placeholder="${esc(fd.ph || '')}"></label>`;
   }).join('');
   modal(`<h2>${title}</h2><form class="form" id="gform">${f}</form><div class="modal-actions">${extraBtns}<button class="btn" data-x>Cancelar</button><button class="btn primary" data-ok>Guardar ✓</button></div>`);
@@ -119,7 +119,7 @@ function form(title, fields, vals = {}, onSave, extraBtns = '') {
   const submit = () => {
     const fm = $('#gform'); if (!fm.reportValidity()) return;
     const out = {}; fields.forEach(fd => { const el = fm.elements[fd.k]; out[fd.k] = fd.type === 'check' ? el.checked : fd.type === 'number' ? num(el.value) : el.value.trim(); });
-    onSave(out); save(); closeModal(); render();
+    if (onSave(out) === false) return; save(); closeModal(); render();
   };
   $('#modal [data-ok]').onclick = submit;
   $('#gform').addEventListener('submit', e => { e.preventDefault(); submit(); });
@@ -932,7 +932,7 @@ function lockScreen() {
 /* ---------- Sincronización en la nube (cifrada de punta a punta) ---------- */
 const SYNC_URL = 'https://yudiahorro-sync.santiagowarmi8.workers.dev';
 const SYNC_KEY = 'yudiahorro_sync';
-const COLS = ['ingresos', 'gastos', 'inversiones', 'rifas', 'metas', 'deudas', 'pagos', 'modelos', 'mcPagos'];
+const COLS = ['ingresos', 'gastos', 'inversiones', 'rifas', 'metas', 'deudas', 'pagos', 'modelos', 'mcPagos', 'avisos'];
 const LOCAL_ONLY = ['theme', 'pin'];
 const clone = o => JSON.parse(JSON.stringify(o));
 const sigItem = x => JSON.stringify(x, (k, v) => (k === 'u' || k === '_f') ? undefined : v);
@@ -1151,6 +1151,56 @@ const VAPID_PUBLIC = 'BKQ8Fz_4dYBhtQ79MNBFQG8mmWa-rDyVFVHkA3BiR06RS0cV1rLK-1if3g
 const urlB64 = s => { const p = '='.repeat((4 - s.length % 4) % 4); const b = (s + p).replace(/-/g, '+').replace(/_/g, '/'); const raw = atob(b); const o = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) o[i] = raw.charCodeAt(i); return o; };
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+
+const AVISO_REP = { una: 'Una sola vez', diario: 'Todos los días', semana: 'Cada semana', mes: 'Cada mes' };
+function normTime(t) {
+  const [h, m] = String(t || '08:00').split(':').map(Number);
+  let mm = Math.round((m || 0) / 15) * 15, hh = Math.max(0, Math.min(23, h || 0));
+  if (mm === 60) { hh = (hh + 1) % 24; mm = 0; }
+  return pad(hh) + ':' + pad(mm);
+}
+function nextQuarter() {
+  const d = new Date(); let h = d.getHours(), m = Math.ceil((d.getMinutes() + 1) / 15) * 15;
+  if (m === 60) { h = (h + 1) % 24; m = 0; }
+  return pad(h) + ':' + pad(m);
+}
+function expandAvisos(avisos, today, nowMin, horizon = 60) {
+  const end = addDays(today, horizon), items = [];
+  (avisos || []).forEach(a => {
+    if (!a || a.activa === false || !a.fecha) return;
+    const msg = String(a.mensaje || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!msg) return;
+    const time = normTime(a.hora), [h, m] = time.split(':').map(Number), tMin = h * 60 + m, start = a.fecha, rep = a.repetir || 'una';
+    const ok = d => d >= start && d <= end && d >= today && !(d === today && nowMin >= tMin + 15);
+    const push = d => { if (ok(d)) items.push({ key: 'custom:' + a.id + ':' + d + ':' + time, date: d, time, kind: 'custom', label: msg, path: 'ajustes', avisoId: a.id }); };
+    if (rep === 'diario') { for (let d = start > today ? start : today; d <= end; d = addDays(d, 1)) push(d); }
+    else if (rep === 'semana') { let d = start; while (d < today) d = addDays(d, 7); for (; d <= end; d = addDays(d, 7)) push(d); }
+    else if (rep === 'mes') {
+      const day = +start.slice(8);
+      let mo = (start < today ? today : start).slice(0, 7);
+      for (let i = 0; i < 5; i++) { push(dueDate(day, mo)); mo = addMonths(mo, 1); }
+    } else push(start);
+  });
+  return items;
+}
+function nextAviso(a, today, nowMin) { return (expandAvisos([{ ...a, activa: true }], today, nowMin, 400)[0]) || null; }
+
+function editAviso(x = null) {
+  const defHora = x ? normTime(x.hora) : nextQuarter();
+  form(x ? '✏️ Editar aviso' : '📝 Nueva notificación', [
+    { k: 'mensaje', label: 'Mensaje', type: 'textarea', req: true, full: true, ph: 'Ej: Renovar el dominio, llamar a mamá…' },
+    { k: 'fecha', label: 'Fecha', type: 'date', req: true, def: todayStr() },
+    { k: 'hora', label: 'Hora (Rep. Dominicana)', type: 'select', options: Object.fromEntries(Array.from({ length: 96 }, (_, i) => { const v = pad(Math.floor(i / 4)) + ':' + pad((i % 4) * 15); return [v, v]; })), def: defHora },
+    { k: 'repetir', label: 'Repetir', type: 'select', options: AVISO_REP, def: 'una', full: true },
+    { k: 'activa', label: '✅ Activa', type: 'check', def: true, full: true }
+  ], x || {}, v => {
+    v.hora = normTime(v.hora); v.mensaje = v.mensaje.trim(); if (!v.mensaje) { toast('Escribe un mensaje'); return false; }
+    if (x) Object.assign(x, v); else { S.avisos = S.avisos || []; S.avisos.push({ id: uid(), ...v }); }
+    toast('📝 Aviso guardado');
+  }, x ? '<button class="btn danger" id="delAviso" style="margin-right:auto">🗑️ Borrar</button>' : '');
+  const d = $('#delAviso'); if (d) d.onclick = () => confirmDo('Se borrará este aviso.', () => { S.avisos = S.avisos.filter(a => a.id !== x.id); save(); render(); toast('🗑️ Borrado'); });
+}
+
 function reminderList() {
   const items = [], today = todayStr(), end = addDays(today, 60);
   const months = [today.slice(0, 7), addMonths(today.slice(0, 7), 1), addMonths(today.slice(0, 7), 2)];
@@ -1165,6 +1215,9 @@ function reminderList() {
     if (f >= today && f <= end) items.push({ key: 'deuda:' + d.id + ':' + f, date: f, kind: 'deuda', label: String(d.nombre || 'Cuota').slice(0, 80), path: 'deudas' });
   }));
   S.rifas.filter(r => !r.ganador && r.fecha && r.fecha >= today && r.fecha <= end).forEach(r => items.push({ key: 'rifa:' + r.id + ':' + r.fecha, date: r.fecha, kind: 'rifa', label: String(r.nombre || 'Rifa').slice(0, 80), path: 'rifas' }));
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  items.push(...expandAvisos(S.avisos || [], today, nowMin, 60));
   return items;
 }
 const Push = {
@@ -1259,6 +1312,27 @@ const Push = {
 };
 window.yudiPush = Push;
 
+
+function avisosBlock(c) {
+  const today = todayStr(), nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const list = (S.avisos || []).slice().sort((a, b) => {
+    const na = nextAviso(a, today, nowMin), nb = nextAviso(b, today, nowMin);
+    const ka = (a.activa === false ? '2' : '1') + (na ? na.date + na.time : '9');
+    const kb = (b.activa === false ? '2' : '1') + (nb ? nb.date + nb.time : '9');
+    return ka.localeCompare(kb);
+  });
+  const rows = list.map(a => {
+    const n = nextAviso(a, today, nowMin);
+    const when = n ? `${fmtDate(n.date)} · ${n.time}` : (a.repetir === 'una' ? 'Ya pasó' : '—');
+    return `<div class="row ${a.activa === false ? 'muted' : ''}"><div class="ic">📝</div><div class="info"><b>${esc(a.mensaje)}</b><small>${when} · ${AVISO_REP[a.repetir] || 'Una vez'}${a.activa === false ? ' · pausada' : ''}</small></div><div class="acts"><button data-togaviso="${a.id}" title="${a.activa === false ? 'Activar' : 'Pausar'}">${a.activa === false ? '▶️' : '⏸️'}</button><button data-edaviso="${a.id}" title="Editar">✏️</button></div></div>`;
+  }).join('');
+  return `<div class="section-gap" id="avisosCard"><h3>📝 Notificaciones personalizadas <button class="btn sm primary" id="addAviso">➕ Nueva notificación</button></h3>
+    <p class="muted small">Escribes el mensaje, eliges fecha y hora, y si se repite. El texto de estos avisos sí llega al servidor para poder enviártelos (nunca montos de tus finanzas). La hora es de Santo Domingo y el aviso sale en un margen de 15 minutos.</p>
+    ${!c.enabled ? `<div class="tip alert-row"><span class="e">🔔</span><div>Puedes guardar el aviso, pero en <b>este dispositivo</b> no te llegará hasta que actives las notificaciones arriba.</div></div>` : ''}
+    ${list.length ? `<div class="list">${rows}</div>` : empty('📝', 'Aún no tienes avisos tuyos. Crea uno para recordarte lo que quieras.')}
+  </div>`;
+}
+
 function pushCardHtml() {
   const c = Push.conf, st = Push.statusText();
   const iosWarn = isIOS() && !isStandalone();
@@ -1277,6 +1351,7 @@ function pushCardHtml() {
         <label>Hora (Rep. Dominicana)<select id="pushHour">${hourOpts}</select></label>
       </div>
     </div>` : `<p class="muted small">Por defecto te avisamos a las 8:00 a.m. (hora de Santo Domingo), un día antes. Puedes cambiarlo cuando las actives.</p>`}
+    ${avisosBlock(c)}
   </div>`;
 }
 function pushCardAfter() {
@@ -1286,6 +1361,9 @@ function pushCardAfter() {
   document.querySelectorAll('[data-pk]').forEach(b => b.onchange = () => { Push.conf.kinds[b.dataset.pk] = b.checked; Push.updatePrefs(); Push.syncSchedule(); });
   const e = $('#pushEarly'); if (e) e.onchange = () => { Push.conf.early = +e.value; Push.updatePrefs(); };
   const h = $('#pushHour'); if (h) h.onchange = () => { Push.conf.hour = +h.value; Push.updatePrefs(); };
+  const ad = $('#addAviso'); if (ad) ad.onclick = () => editAviso();
+  document.querySelectorAll('[data-edaviso]').forEach(b => b.onclick = () => editAviso((S.avisos || []).find(a => a.id === b.dataset.edaviso)));
+  document.querySelectorAll('[data-togaviso]').forEach(b => b.onclick = () => { const a = (S.avisos || []).find(x => x.id === b.dataset.togaviso); if (!a) return; a.activa = a.activa === false; save(); render(); toast(a.activa !== false ? '▶️ Aviso activado' : '⏸️ Aviso pausado'); });
 }
 async function initPwa() {
   await Push.registerSW();

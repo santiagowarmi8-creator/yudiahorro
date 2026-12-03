@@ -5,8 +5,8 @@ const PER_MIN = 120;
 const hits = new Map();
 const VAPID_PUBLIC = 'BKQ8Fz_4dYBhtQ79MNBFQG8mmWa-rDyVFVHkA3BiR06RS0cV1rLK-1if3gWRQW2ha3hWwYiMnP6xIvRrGTPQhIo';
 const VAPID_SUB = 'mailto:santiagowarmi8@gmail.com';
-const LABEL_MAX = 80;
-const ITEMS_MAX = 250;
+const LABEL_MAX = 200;
+const ITEMS_MAX = 400;
 const te = new TextEncoder();
 
 const b64u = {
@@ -36,13 +36,31 @@ export function addDays(dateStr, n) {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
+export function slotMinutes(time) {
+  const [h, m] = String(time || '00:00').split(':').map(Number);
+  const mm = Math.round((m || 0) / 15) * 15;
+  const hh = Math.max(0, Math.min(23, h || 0)) + (mm === 60 ? 1 : 0);
+  return (hh % 24) * 60 + (mm === 60 ? 0 : mm);
+}
 export function dueItems(items, pref, now) {
-  if (!pref || pref.enabled === false) return [];
-  if (now.hour !== (pref.hour ?? 8)) return [];
+  const auto = [], custom = [];
+  if (!pref || pref.enabled === false) return { auto, custom };
   const early = pref.early ? 1 : 0;
   const target = addDays(now.date, early);
   const kinds = pref.kinds || {};
-  return (items || []).filter(it => it && it.date === target && kinds[it.kind] !== false);
+  const nowMin = now.hour * 60 + now.minute;
+  for (const it of items || []) {
+    if (!it) continue;
+    if (it.kind === 'custom') {
+      if (it.date !== now.date) continue;
+      const itemMin = slotMinutes(it.time);
+      if (nowMin >= itemMin && nowMin < itemMin + 15) custom.push(it);
+      continue;
+    }
+    if (now.hour !== (pref.hour ?? 8)) continue;
+    if (it.date === target && kinds[it.kind] !== false) auto.push(it);
+  }
+  return { auto, custom };
 }
 export function noticeText(items, early) {
   const when = early ? 'mañana' : 'hoy';
@@ -128,11 +146,19 @@ function cleanItems(arr) {
     if (!it || typeof it !== 'object') continue;
     const date = String(it.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const kind = ['pago', 'deuda', 'rifa'].includes(it.kind) ? it.kind : 'pago';
+    const kind = ['pago', 'deuda', 'rifa', 'custom'].includes(it.kind) ? it.kind : 'pago';
     const label = String(it.label || '').replace(/\s+/g, ' ').trim().slice(0, LABEL_MAX);
-    const key = String(it.key || `${kind}:${date}:${label}`).slice(0, 100);
-    const path = ['pagos', 'deudas', 'rifas', 'resumen'].includes(it.path) ? it.path : (kind === 'rifa' ? 'rifas' : kind === 'deuda' ? 'deudas' : 'pagos');
-    out.push({ key, date, kind, label, path });
+    if (!label) continue;
+    const key = String(it.key || `${kind}:${date}:${label}`).slice(0, 120);
+    const path = ['pagos', 'deudas', 'rifas', 'resumen', 'ajustes'].includes(it.path) ? it.path : (kind === 'rifa' ? 'rifas' : kind === 'deuda' ? 'deudas' : kind === 'custom' ? 'ajustes' : 'pagos');
+    let time;
+    if (kind === 'custom') {
+      const [h, m] = String(it.time || '08:00').split(':').map(Number);
+      let mm = Math.round((m || 0) / 15) * 15, hh = Math.max(0, Math.min(23, h || 0));
+      if (mm === 60) { hh = (hh + 1) % 24; mm = 0; }
+      time = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+    }
+    out.push(time ? { key, date, kind, label, path, time } : { key, date, kind, label, path });
   }
   return out;
 }
@@ -227,19 +253,28 @@ export async function runCron(env, nowMs = Date.now()) {
     for (const sub of devices) {
       let kinds = {}; try { kinds = JSON.parse(sub.kinds || '{}'); } catch { kinds = { pago: true, deuda: true, rifa: true }; }
       const pref = { enabled: true, kinds, early: sub.early ? 1 : 0, hour: sub.hour };
-      const due = dueItems(items, pref, now);
-      if (!due.length) continue;
-      const fireKey = `${sub.id}|${now.date}|${pref.early}`;
-      const already = await env.DB.prepare('SELECT id FROM push_sent WHERE id = ?').bind(fireKey).first();
-      if (already) continue;
-      const path = due[0].path || 'pagos';
-      const payload = { title: 'Yudiahorro', body: noticeText(due, pref.early), url: '/yudiahorro/#' + path };
-      try {
+      const { auto, custom } = dueItems(items, pref, now);
+      const sendOne = async (fireKey, payload) => {
+        const already = await env.DB.prepare('SELECT id FROM push_sent WHERE id = ?').bind(fireKey).first();
+        if (already) return 'dup';
         const res = await sendPush(env, sub, payload);
-        if (res.status === 404 || res.status === 410) { await env.DB.prepare('DELETE FROM push_subs WHERE id = ?').bind(sub.id).run(); gone++; continue; }
-        if (!res.ok) continue;
+        if (res.status === 404 || res.status === 410) { await env.DB.prepare('DELETE FROM push_subs WHERE id = ?').bind(sub.id).run(); return 'gone'; }
+        if (!res.ok) return 'fail';
         await env.DB.prepare('INSERT OR REPLACE INTO push_sent (id, sent_at) VALUES (?, ?)').bind(fireKey, nowMs).run();
-        sent++;
+        return 'ok';
+      };
+      try {
+        if (auto.length) {
+          const path = auto[0].path || 'pagos';
+          const r = await sendOne(`${sub.id}|auto|${now.date}|${pref.early}`, { title: 'Yudiahorro', body: noticeText(auto, pref.early), url: '/yudiahorro/#' + path });
+          if (r === 'gone') { gone++; continue; }
+          if (r === 'ok') sent++;
+        }
+        for (const it of custom) {
+          const r = await sendOne(`${sub.id}|${it.key}`, { title: 'Yudiahorro', body: it.label, url: '/yudiahorro/#ajustes' });
+          if (r === 'gone') { gone++; break; }
+          if (r === 'ok') sent++;
+        }
       } catch { /* keep going */ }
     }
   }

@@ -7,4 +7,4 @@ Panel de finanzas del hogar: ingresos, gastos, presupuesto, pagos fijos y suscri
 Hecho con HTML, CSS y JavaScript puro + Chart.js. Sin servidor, sin build.
 
 
-También funciona como app en el teléfono (PWA). En el iPhone: compartir → Agregar a inicio, abrir desde ahí, y en Ajustes activar las notificaciones. Los avisos llevan el nombre del pago o rifa, nunca montos.
+También funciona como app en el teléfono (PWA). En el iPhone: compartir → Agregar a inicio, abrir desde ahí, y en Ajustes activar las notificaciones. Los avisos automáticos llevan el nombre del pago o rifa, nunca montos. En Ajustes también puedes crear notificaciones con tu propio mensaje, fecha, hora y repetición (el texto de esas sí viaja al servidor para poder enviártelas).
