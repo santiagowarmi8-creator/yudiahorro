@@ -19,7 +19,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* topbar */
 .topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:12px;padding:12px 18px;background:color-mix(in srgb,var(--bg) 80%,transparent);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
-.brand-logo{font-size:1.7rem;background:var(--grad);border-radius:12px;width:42px;height:42px;display:grid;place-items:center}
+.brand-logo{width:42px;height:42px;border-radius:12px;object-fit:cover;display:block}
 .brand strong{display:block;font-size:1.05rem}.brand small{color:var(--muted)}
 .top-actions{display:flex;align-items:center;gap:8px}
 .month-picker{display:flex;align-items:center;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:2px}
