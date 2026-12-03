@@ -42,6 +42,7 @@ const save = () => {
   stamp(prevSnap, S); prevSnap = JSON.parse(JSON.stringify(S));
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('⚠️ No se pudo guardar: ' + e.message); }
   if (Sync.on) { Sync.conf.dirty = true; Sync.saveConf(); Sync.schedule(); }
+  if (typeof Push !== 'undefined') Push.syncSchedule();
 };
 
 let view = (location.hash.slice(1).startsWith('sync=') ? '' : location.hash.slice(1)) || 'resumen';
@@ -127,29 +128,47 @@ function form(title, fields, vals = {}, onSave, extraBtns = '') {
 const monedaF = { k: 'moneda', label: 'Moneda', type: 'select', options: { DOP: 'RD$ Pesos', USD: 'US$ Dólares' }, def: 'DOP' };
 
 /* ---------- Navegación ---------- */
-const NAV = [
-  ['resumen', '🏠', 'Resumen'], ['ingresos', '💰', 'Ingresos'], ['gastos', '🧾', 'Gastos'], ['presupuesto', '🎯', 'Presupuesto'],
-  ['pagos', '📅', 'Pagos y calendario'], ['rifas', '🎟️', 'Rifas de Yudith'], ['megaclientes', '💎', 'MegaClientes'], ['inversiones', '📈', 'Inversiones'], ['metas', '🐷', 'Metas y emergencia'],
-  ['deudas', '🤝', 'Deudas y sanes'], ['ajustes', '⚙️', 'Ajustes y respaldo']
-];
+const GROUPS = {
+  inicio:   { em: '🏠', label: 'Inicio',   tabs: [['resumen', '🏠', 'Inicio']] },
+  dinero:   { em: '💵', label: 'Dinero',   tabs: [['ingresos', '💰', 'Ingresos'], ['gastos', '🧾', 'Gastos'], ['presupuesto', '🎯', 'Presupuesto'], ['pagos', '📅', 'Pagos']] },
+  negocios: { em: '💼', label: 'Negocios', tabs: [['megaclientes', '💎', 'MegaClientes'], ['rifas', '🎟️', 'Rifas'], ['inversiones', '📈', 'Inversiones']] },
+  ahorro:   { em: '🐷', label: 'Ahorro',   tabs: [['metas', '🐷', 'Metas'], ['deudas', '🤝', 'Deudas']] }
+};
+const VIEW_GROUP = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, x]) => x.tabs.map(t => [t[0], g])));
+const TAB_KEY = 'yudiahorro_tabs';
+const tabMem = () => { try { return JSON.parse(localStorage.getItem(TAB_KEY) || '{}'); } catch { return {}; } };
+const rememberTab = v => { const g = VIEW_GROUP[v]; if (!g || g === 'inicio') return; const t = tabMem(); t[g] = v; localStorage.setItem(TAB_KEY, JSON.stringify(t)); };
+const defaultTab = g => (tabMem()[g] && GROUPS[g].tabs.some(t => t[0] === tabMem()[g])) ? tabMem()[g] : GROUPS[g].tabs[0][0];
+function groupTabs() {
+  const g = VIEW_GROUP[view];
+  if (!g || GROUPS[g].tabs.length < 2) return '';
+  return `<div class="subtabs">${GROUPS[g].tabs.map(([k, e, l]) => `<button class="subtab ${view === k ? 'active' : ''}" data-v="${k}">${e} ${l}</button>`).join('')}</div>`;
+}
 function renderNav() {
   const due = upcoming().filter(x => x.kind !== 'rifa' && x.d <= 3).length;
-  $('#sidebar').innerHTML = NAV.map(([k, e, l]) => `<button class="nav-item ${view === k ? 'active' : ''}" data-v="${k}"><span class="em">${e}</span>${l}${k === 'pagos' && due ? `<span class="badge">${due}</span>` : ''}</button>`).join('')
-    + `<p class="muted small" style="padding:14px">🔐 Tus datos se guardan en este dispositivo${Sync.on ? ' y se sincronizan cifrados ☁️' : '. Activa la sincronización en Ajustes'}.</p>`;
-  const mob = ['resumen', 'gastos', 'ingresos', 'rifas', 'pagos'];
-  $('#bottomNav').innerHTML = NAV.filter(n => mob.includes(n[0])).map(([k, e, l]) => `<button class="${view === k ? 'active' : ''}" data-v="${k}"><span class="em">${e}</span>${l.split(' ')[0]}</button>`).join('') + `<button data-menu><span class="em">☰</span>Más</button>`;
+  const gNow = VIEW_GROUP[view];
+  $('#sidebar').innerHTML = Object.entries(GROUPS).map(([g, x]) =>
+    `<div class="nav-group-label">${x.em} ${x.label}</div>` +
+    x.tabs.map(([k, e, l]) => `<button class="nav-item ${view === k ? 'active' : ''}" data-v="${k}"><span class="em">${e}</span>${l}${k === 'pagos' && due ? `<span class="badge">${due}</span>` : ''}</button>`).join('')
+  ).join('') + `<p class="muted small" style="padding:14px">🔐 Tus datos se guardan en este dispositivo${Sync.on ? ' y se sincronizan cifrados ☁️' : '. Activa la sincronización en Ajustes'}.</p>`;
+  $('#bottomNav').innerHTML = Object.entries(GROUPS).map(([g, x]) => `<button class="${gNow === g ? 'active' : ''}" data-g="${g}"><span class="em">${x.em}</span>${x.label}${g === 'dinero' && due ? `<span class="badge">${due}</span>` : ''}</button>`).join('');
 }
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-v]'); if (b && (b.closest('#sidebar') || b.closest('#bottomNav') || b.dataset.go !== undefined)) { go(b.dataset.v); }
-  if (e.target.closest('[data-menu]') || e.target.closest('#menuBtn')) $('#sidebar').classList.toggle('open');
-  else if (!e.target.closest('#sidebar')) $('#sidebar').classList.remove('open');
+  const b = e.target.closest('[data-v]'); if (b && (b.closest('#sidebar') || b.closest('#bottomNav') || b.closest('.subtabs') || b.dataset.go !== undefined)) { go(b.dataset.v); }
+  const g = e.target.closest('[data-g]'); if (g) go(defaultTab(g.dataset.g));
+  if (e.target.closest('#settingsBtn')) go('ajustes');
+  if (!e.target.closest('#sidebar')) $('#sidebar').classList.remove('open');
 });
-function go(v) { view = v; openRifa = null; openInv = null; location.hash = v; $('#sidebar').classList.remove('open'); render(); scrollTo({ top: 0, behavior: 'smooth' }); }
-window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v.startsWith('sync=')) { initSyncLink(); return; } if (v && v !== view) { view = v; openRifa = null; openInv = null; render(); } });
+function go(v) {
+  if (GROUPS[v]) v = defaultTab(v);
+  if (!V[v]) v = 'resumen';
+  view = v; rememberTab(v); openRifa = null; openInv = null; location.hash = v; $('#sidebar').classList.remove('open'); render(); scrollTo({ top: 0, behavior: 'smooth' });
+}
+window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v.startsWith('sync=')) { initSyncLink(); return; } if (GROUPS[v]) { go(v); return; } if (v && v !== view) { view = V[v] ? v : 'resumen'; rememberTab(view); openRifa = null; openInv = null; render(); } });
 $('#prevMonth').onclick = () => { curMonth = addMonths(curMonth, -1); render(); };
 $('#nextMonth').onclick = () => { curMonth = addMonths(curMonth, 1); render(); };
-$('#themeBtn').onclick = () => { S.settings.theme = S.settings.theme === 'dark' ? 'light' : 'dark'; save(); applyTheme(); render(); };
-function applyTheme() { document.documentElement.dataset.theme = S.settings.theme; $('#themeBtn').textContent = S.settings.theme === 'dark' ? '☀️' : '🌙'; $('meta[name=theme-color]').content = S.settings.theme === 'dark' ? '#0b1020' : '#f4f6fc'; }
+function applyTheme() { document.documentElement.dataset.theme = S.settings.theme; const m = $('meta[name=theme-color]'); if (m) m.content = S.settings.theme === 'dark' ? '#0b1020' : '#f4f6fc'; }
+
 
 /* ---------- Gráficos ---------- */
 const PALETTE = ['#7c5cff', '#22d3ee', '#f43f5e', '#f59e0b', '#22c55e', '#ec4899', '#3b82f6', '#a855f7', '#14b8a6', '#f97316', '#84cc16', '#eab308', '#06b6d4', '#8b5cf6'];
@@ -190,7 +209,7 @@ V.resumen = () => {
   ${S.settings.ejemplo ? `<div class="tip alert-row"><span class="e">🧪</span><div><b>Estás viendo datos de EJEMPLO.</b> Cuando quieras empezar con lo tuyo, ve a Ajustes → "Borrar todo".</div></div>` : ''}
   <div class="page-head"><div><h1 class="page-title">Resumen de ${monthName(curMonth)}</h1><p class="muted">Así va la casa este mes</p></div>
   <div class="btn-row"><button class="btn success" data-quick="ingreso">➕ Ingreso</button><button class="btn danger" data-quick="gasto">➖ Gasto</button></div></div>
-  <div class="grid g4">
+  <div class="grid g4 stats-row">
     ${stat('💵 Balance del mes', fmt(t.b, { sign: true }), t.b >= 0 ? 'Te sobró 😎' : 'Te pasaste 😬', 'hero')}
     ${stat('💰 Ingresos', `<span class="green">${fmt(t.i)}</span>`, prev.i ? `Mes pasado: ${fmt(prev.i)}` : '')}
     ${stat('🧾 Gastos', `<span class="red">${fmt(t.g)}</span>`, diffG !== null ? `${diffG >= 0 ? '▲' : '▼'} ${Math.abs(diffG)}% vs mes pasado` : '')}
@@ -322,7 +341,7 @@ V.presupuesto = () => {
   const t = totals(curMonth);
   const rows = Object.keys(GASTO_CATS).map(k => ({ k, b: num(S.presupuestos[k]), g: g[k] || 0 })).filter(r => r.b || r.g).sort((a, b) => (b.b ? b.g / b.b : 9) - (a.b ? a.g / a.b : 9));
   return `<div class="page-head"><div><h1 class="page-title">🎯 Presupuesto mensual</h1><p class="muted">Ponle un tope a cada categoría y te aviso cuando te estés pasando</p></div><div class="btn-row"><button class="btn" id="b503020">🧮 Sugerir 50/30/20</button><button class="btn primary" id="editB">✏️ Editar presupuesto</button></div></div>
-  <div class="grid g3">${stat('🎯 Presupuestado', fmt(totB))}${stat('🧾 Gastado (en categorías con tope)', fmt(totG), `${pct(totG, totB)}% usado`)}${stat('💵 Queda disponible', `<span class="${totB - totG >= 0 ? 'green' : 'red'}">${fmt(totB - totG)}</span>`, t.i ? `Ingresos del mes: ${fmt(t.i)}` : '')}</div>
+  <div class="grid g3 stats-row">${stat('🎯 Presupuestado', fmt(totB))}${stat('🧾 Gastado (en categorías con tope)', fmt(totG), `${pct(totG, totB)}% usado`)}${stat('💵 Queda disponible', `<span class="${totB - totG >= 0 ? 'green' : 'red'}">${fmt(totB - totG)}</span>`, t.i ? `Ingresos del mes: ${fmt(t.i)}` : '')}</div>
   <div class="card section-gap">${rows.length ? rows.map(r => { const p = r.b ? pct(r.g, r.b) : 0, c = !r.b ? '' : p > 100 ? 'bad' : p >= 80 ? 'warn' : 'ok'; return `<div class="budget-item"><div class="budget-top"><span>${GASTO_CATS[r.k][0]} <b>${GASTO_CATS[r.k][1]}</b> ${!r.b ? '<span class="chip">sin tope</span>' : p > 100 ? '<span class="chip bad">¡Te pasaste!</span>' : p >= 80 ? '<span class="chip warn">Cuidado</span>' : '<span class="chip ok">Bien</span>'}</span><span>${fmt(r.g)} ${r.b ? `/ ${fmt(r.b)} · <b>${p}%</b>` : ''}</span></div><div class="progress ${c}"><div style="width:${Math.min(100, r.b ? p : 100)}%"></div></div>${r.b ? `<small class="muted">${r.b - r.g >= 0 ? `Te quedan ${fmt(r.b - r.g)}` : `Pasado por ${fmt(r.g - r.b)}`}</small>` : ''}</div>`; }).join('') : empty('🎯', 'Aún no tienes presupuesto. ¡Ponle tope a tus gastos!', '<button class="btn primary" id="editB2">✏️ Crear presupuesto</button>')}</div>`;
 };
 V.presupuesto.after = () => {
@@ -358,7 +377,7 @@ V.pagos = () => {
     const st = paid ? '<span class="chip ok">✓ Pagado</span>' : d < 0 ? `<span class="chip bad">Vencido ${-d}d</span>` : d <= 3 ? `<span class="chip warn">${d === 0 ? 'Hoy' : `En ${d}d`}</span>` : `<span class="chip">Día ${p.dia}</span>`;
     return `<div class="row ${p.activo === false ? 'muted' : ''}"><div class="ic">${c[0]}</div><div class="info"><b>${esc(p.nombre)}</b><small>${p.tipo === 'suscripcion' ? '📺 Suscripción' : '📌 Fijo'} · día ${p.dia} · ${QUIEN[p.quien] || ''} ${p.activo === false ? '· pausado' : ''}</small><div>${st}</div></div><div class="amt">${fmtRaw(p.monto, p.moneda)}</div><div class="acts" style="flex-direction:column">${p.activo !== false ? `<button data-pay="${p.id}" title="${paid ? 'Desmarcar' : 'Marcar pagado'}">${paid ? '↩️' : '✅'}</button>` : ''}<button data-edp="${p.id}" title="Editar">✏️</button></div></div>`; };
   return `<div class="page-head"><div><h1 class="page-title">📅 Pagos fijos, suscripciones y calendario</h1><p class="muted">Que no se te pase ninguna factura en ${monthName(m)}</p></div><button class="btn primary" id="addPago">➕ Nuevo pago fijo</button></div>
-  <div class="grid g4">${stat('📌 Total fijo al mes', fmt(totFijo))}${stat('✅ Pagado este mes', `<span class="green">${fmt(pagadoMes)}</span>`, `${pct(pagadoMes, totFijo)}%`)}${stat('⏳ Falta por pagar', `<span class="red">${fmt(totFijo - pagadoMes)}</span>`)}${stat('📺 Suscripciones', fmt(subs.reduce((a, p) => a + toDOP(p.monto, p.moneda), 0)), `${subs.length} activas · ${fmt(subs.reduce((a, p) => a + toDOP(p.monto, p.moneda), 0) * 12)}/año`)}</div>
+  <div class="grid g4 stats-row">${stat('📌 Total fijo al mes', fmt(totFijo))}${stat('✅ Pagado este mes', `<span class="green">${fmt(pagadoMes)}</span>`, `${pct(pagadoMes, totFijo)}%`)}${stat('⏳ Falta por pagar', `<span class="red">${fmt(totFijo - pagadoMes)}</span>`)}${stat('📺 Suscripciones', fmt(subs.reduce((a, p) => a + toDOP(p.monto, p.moneda), 0)), `${subs.length} activas · ${fmt(subs.reduce((a, p) => a + toDOP(p.monto, p.moneda), 0) * 12)}/año`)}</div>
   <div class="grid g2 section-gap">
     <div class="card"><h3>📌 Pagos del mes</h3>${S.pagos.filter(p => p.tipo !== 'suscripcion').length ? `<div class="list">${S.pagos.filter(p => p.tipo !== 'suscripcion').sort((a, b) => a.dia - b.dia).map(row).join('')}</div>` : empty('📌', 'Agrega la luz, agua, internet, alquiler…')}</div>
     <div class="card"><h3>📺 Suscripciones</h3>${subs.length || S.pagos.some(p => p.tipo === 'suscripcion') ? `<div class="list">${S.pagos.filter(p => p.tipo === 'suscripcion').sort((a, b) => a.dia - b.dia).map(row).join('')}</div>` : empty('📺', 'Netflix, Spotify, hosting, dominios, ChatGPT…')}</div>
@@ -410,7 +429,7 @@ V.rifas = () => {
   if (openRifa) { const r = S.rifas.find(x => x.id === openRifa); if (r) return rifaDetail(r); openRifa = null; }
   const tot = S.rifas.reduce((a, r) => { const s = rifaStats(r); a.g += r.ganador ? s.real : 0; a.r += s.recaudado; return a; }, { g: 0, r: 0 });
   return `<div class="page-head"><div><h1 class="page-title">🎟️ Rifas de ${esc(S.settings.nombre2)}</h1><p class="muted">Controla números vendidos, quién pagó y saca el ganador</p></div><button class="btn primary" id="addRifa">➕ Nueva rifa</button></div>
-  <div class="grid g3">${stat('🎟️ Rifas', S.rifas.length, `${S.rifas.filter(r => !r.ganador).length} activas`)}${stat('💵 Total cobrado', fmt(tot.r))}${stat('🏆 Ganancia (rifas terminadas)', `<span class="${tot.g >= 0 ? 'green' : 'red'}">${fmt(tot.g)}</span>`, '', 'hero')}</div>
+  <div class="grid g3 stats-row">${stat('🎟️ Rifas', S.rifas.length, `${S.rifas.filter(r => !r.ganador).length} activas`)}${stat('💵 Total cobrado', fmt(tot.r))}${stat('🏆 Ganancia (rifas terminadas)', `<span class="${tot.g >= 0 ? 'green' : 'red'}">${fmt(tot.g)}</span>`, '', 'hero')}</div>
   <div class="grid g3 section-gap">${S.rifas.length ? S.rifas.slice().reverse().map(r => { const s = rifaStats(r), d = daysUntil(r.fecha || todayStr()); return `<div class="card rifa-card" data-rifa="${r.id}"><h3>🎁 ${esc(r.nombre)} ${r.ganador ? '<span class="chip ok">🏆 Terminada</span>' : d < 0 ? '<span class="chip bad">Pendiente sorteo</span>' : `<span class="chip brand">${d === 0 ? '¡Hoy!' : `En ${d} días`}</span>`}</h3><p class="muted small" style="margin:0 0 10px">${esc(r.premio)} · ${fmtRaw(r.precio, 'DOP')} c/u · sorteo ${r.fecha ? r.fecha.split('-').reverse().join('/') : '—'}</p><div class="budget-top"><span>${s.vend}/${r.cantidad} vendidos</span><b>${pct(s.vend, r.cantidad)}%</b></div><div class="progress ${s.vend >= s.punto ? 'ok' : 'warn'}"><div style="width:${pct(s.vend, r.cantidad)}%"></div></div><div class="kv section-gap"><span>Cobrado</span><b class="green">${fmt(s.recaudado)}</b></div><div class="kv"><span>Ganancia real hoy</span><b class="${s.real >= 0 ? 'green' : 'red'}">${fmt(s.real)}</b></div>${r.ganador ? `<div class="kv"><span>🏆 Ganó</span><b>#${esc(r.ganador)} ${esc((r.numeros[r.ganador] || {}).nombre || '')}</b></div>` : ''}</div>`; }).join('') : `<div class="card" style="grid-column:1/-1">${empty('🎟️', `${esc(S.settings.nombre2)} todavía no tiene rifas aquí. ¡Crea la primera!`, '<button class="btn primary" id="addRifa2">➕ Crear rifa</button>')}</div>`}</div>`;
 };
 function rifaDetail(r) {
@@ -419,7 +438,7 @@ function rifaDetail(r) {
   const buyers = {}; Object.entries(r.numeros).forEach(([n, v]) => { const k = (v.nombre || '¿?').trim().toLowerCase(); (buyers[k] = buyers[k] || { nombre: v.nombre || '¿?', tel: v.tel, nums: [], debe: 0 }).nums.push(n); if (!v.pagado) buyers[k].debe += num(r.precio); });
   return `<div class="page-head"><div><button class="btn sm" id="backRifas">‹ Rifas</button><h1 class="page-title" style="margin-top:8px">🎁 ${esc(r.nombre)}</h1><p class="muted">${esc(r.premio)} · ${fmtRaw(r.precio, 'DOP')} por número · Sorteo: ${r.fecha ? r.fecha.split('-').reverse().join('/') : '—'} ${r.loteria ? '· ' + esc(r.loteria) : ''}</p></div>
   <div class="btn-row"><button class="btn" id="shareRifa">📋 Copiar números libres</button><button class="btn" id="editRifa">✏️ Editar</button><button class="btn primary" id="drawRifa">🎲 Sacar ganador</button></div></div>
-  <div class="grid g4">${stat('🎟️ Vendidos', `${s.vend}/${r.cantidad}`, `${s.libres} libres · ${s.pag} pagados`)}${stat('💵 Cobrado', `<span class="green">${fmt(s.recaudado)}</span>`, `Por cobrar: ${fmt(s.pendiente)}`)}${stat('📊 Ganancia proyectada', fmt(s.proy), `Si se venden todos · premio cuesta ${fmtRaw(r.costoPremio, 'DOP')}`)}${stat('🏆 Ganancia real', fmt(s.real), s.vend >= s.punto ? '✅ Ya pasaste el punto de equilibrio' : `Necesitas vender ${s.punto - s.pag} pagados más para cubrir el premio`, 'hero')}</div>
+  <div class="grid g4 stats-row">${stat('🎟️ Vendidos', `${s.vend}/${r.cantidad}`, `${s.libres} libres · ${s.pag} pagados`)}${stat('💵 Cobrado', `<span class="green">${fmt(s.recaudado)}</span>`, `Por cobrar: ${fmt(s.pendiente)}`)}${stat('📊 Ganancia proyectada', fmt(s.proy), `Si se venden todos · premio cuesta ${fmtRaw(r.costoPremio, 'DOP')}`)}${stat('🏆 Ganancia real', fmt(s.real), s.vend >= s.punto ? '✅ Ya pasaste el punto de equilibrio' : `Necesitas vender ${s.punto - s.pag} pagados más para cubrir el premio`, 'hero')}</div>
   ${r.ganador ? `<div class="winner-box"><div>🏆 ¡Número ganador!</div><div class="n">#${esc(r.ganador)}</div><div>${esc((r.numeros[r.ganador] || {}).nombre || 'Número no vendido')} ${(r.numeros[r.ganador] || {}).tel ? '· 📞 ' + esc(r.numeros[r.ganador].tel) : ''}</div>${!r.ingresoRegistrado ? `<button class="btn section-gap" id="regRifa" style="background:rgba(255,255,255,.2);color:#fff;border-color:rgba(255,255,255,.4)">💰 Anotar ganancia en ingresos</button>` : '<small>✓ Ganancia anotada en ingresos</small>'}</div>` : ''}
   <div class="grid g3 section-gap">
     <div class="card" style="grid-column:span 2"><h3>🔢 Números <span class="filters" style="margin:0"><select id="rifaF"><option value="todos">Todos</option><option value="libres" ${f === 'libres' ? 'selected' : ''}>Libres</option><option value="apartados" ${f === 'apartados' ? 'selected' : ''}>Apartados (sin pagar)</option><option value="pagados" ${f === 'pagados' ? 'selected' : ''}>Pagados</option></select></span></h3>
@@ -575,7 +594,7 @@ function invDetail(x) {
     ${ret && !c.recuperada && !c.cerrada ? (c.mesesFalta != null ? ` · ${c.promMes > 0 ? 'a este ritmo' : 'con la ganancia esperada'} recuperas en <b>~${durTxt(c.mesesFalta * 30.44)}</b>, aprox. el <b>${fmtDate(c.fechaEst)}</b>` : ' · Anota ganancias (o una ganancia esperada al mes) para calcular cuándo recuperas') : ''}
     ${c.recuperada && c.fechaRec ? ` · Recuperada el <b>${fmtDate(c.fechaRec)}</b>, tomó <b>${durTxt(c.diasRec)}</b>` : ''}</div>
   </div>
-  <div class="grid g4 section-gap">
+  <div class="grid g4 stats-row section-gap">
     ${stat('💸 Total invertido', fmtRaw(c.capital, cur), `Inicial ${fmtRaw(c.inicial, cur)}${c.aportes ? ` + aportes ${fmtRaw(c.aportes, cur)}` : ''}`)}
     ${stat('💵 Ganancias cobradas', `<span class="green">${fmtRaw(c.retornos, cur)}</span>`, c.gastos ? `Gastos: -${fmtRaw(c.gastos, cur)}` : 'Sin gastos')}
     ${stat('📊 Promedio al mes', fmtRaw(c.promMes, cur), c.esperado ? `Esperado: ${fmtRaw(c.esperado, cur)}/mes` : '')}
@@ -595,7 +614,7 @@ V.inversiones = () => {
   const rec = cs.filter(({ c }) => c.estado === 'recuperada' || c.estado === 'cerrada-gan').length;
   const order = { recuperando: 0, 'mercado-per': 1, 'mercado-gan': 2, recuperada: 3, 'cerrada-gan': 4, perdida: 5 };
   return `<div class="page-head"><div><h1 class="page-title">📈 Inversiones</h1><p class="muted">Anota lo que te va dejando cada inversión y te digo cuándo la recuperas</p></div><button class="btn primary" id="addInv">➕ Nueva inversión</button></div>
-  <div class="grid g4">${stat('💸 Total invertido', fmt(cap))}${stat('💎 Recuperado + valor actual', fmt(val), '', 'hero')}${stat('📊 Ganancia / pérdida total', `<span class="${val - cap >= 0 ? 'green' : 'red'}">${fmt(val - cap, { sign: true })}</span>`, `${cap ? ((val - cap) / cap * 100).toFixed(1) : 0}%`)}${stat('⏳ Falta por recuperar', `<span class="red">${fmt(falta)}</span>`, `${rec} recuperada(s) · ${cs.filter(({ c }) => c.estado === 'recuperando').length} en recuperación`)}</div>
+  <div class="grid g4 stats-row">${stat('💸 Total invertido', fmt(cap))}${stat('💎 Recuperado + valor actual', fmt(val), '', 'hero')}${stat('📊 Ganancia / pérdida total', `<span class="${val - cap >= 0 ? 'green' : 'red'}">${fmt(val - cap, { sign: true })}</span>`, `${cap ? ((val - cap) / cap * 100).toFixed(1) : 0}%`)}${stat('⏳ Falta por recuperar', `<span class="red">${fmt(falta)}</span>`, `${rec} recuperada(s) · ${cs.filter(({ c }) => c.estado === 'recuperando').length} en recuperación`)}</div>
   <div class="grid g3 section-gap">${cs.length ? cs.sort((a, b) => order[a.c.estado] - order[b.c.estado]).map(({ x }) => invCard(x)).join('') : `<div class="card" style="grid-column:1/-1">${empty('📈', 'Agrega tu negocio, motor, certificado, cooperativa o cripto. Luego anota lo que te va dejando.', '<button class="btn primary" id="addInv2">➕ Nueva inversión</button>')}</div>`}</div>
   ${cs.length ? `<div class="grid g3 section-gap"><div class="card"><h3>🥧 Distribución</h3><div class="chart-box"><canvas id="cInv"></canvas></div></div></div>` : ''}`;
 };
@@ -687,7 +706,7 @@ V.megaclientes = () => {
   const head = `<div class="page-head"><div><h1 class="page-title">💎 MegaClientes</h1><p class="muted">El cliente paga el 100% · aquí ves lo que te toca a ti</p></div><div class="btn-row"><button class="btn primary" id="addMc">➕ Nuevo pago</button></div></div>`;
   if (mcTab === 'modelos') return head + tabs + `<div class="card"><h3>👤 Modelos <button class="btn sm primary" id="addModelo">➕ Agregar</button></h3>${S.modelos.length ? `<div class="list">${S.modelos.map(m => { const s = mcSum(all.filter(p => p.modeloId === m.id)), sm = mcSum(mes.filter(p => p.modeloId === m.id)); return `<div class="row ${m.activa === false ? 'muted' : ''}"><div class="ic">👤</div><div class="info"><b>${esc(m.nombre)} <span class="chip brand">${m.pct}% mío</span> ${m.activa === false ? '<span class="chip">inactiva</span>' : ''}</b><small>Este mes: ${sm.n} pago(s) · me tocó ${fmt(sm.mio)} · Total histórico: ${fmt(s.mio)}${m.tel ? ` · <a href="https://wa.me/${esc(m.tel.replace(/\D/g, '').replace(/^(?=[89]\d{9}$)/, '1'))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}</small></div><div class="acts"><button data-edmodelo="${m.id}" title="Editar">✏️</button></div></div>`; }).join('')}</div>` : empty('👤', 'Agrega las modelos con el % que te toca de cada una (ej: 40% o 25%).', '<button class="btn primary" id="addModelo2">➕ Agregar modelo</button>')}</div>`;
   return head + tabs + `
-  <div class="grid g4">
+  <div class="grid g4 stats-row">
     ${stat('📅 Hoy', fmt(sHoy.mio), `${sHoy.n} pago(s) · cobrado ${fmt(sHoy.total)}`)}
     ${stat('🗓️ Esta semana', fmt(sSem.mio), `${sSem.n} pago(s) · cobrado ${fmt(sSem.total)}`)}
     ${stat(`💎 Mi ganancia · ${MONTHS[+curMonth.slice(5) - 1]}`, fmt(sMes.mio), diff !== null ? `${diff >= 0 ? '▲' : '▼'} ${Math.abs(diff)}% vs mes pasado (${fmt(prev.mio)})` : `${sMes.n} pago(s)`, 'hero')}
@@ -771,7 +790,7 @@ V.deudas = () => {
   const card = d => { const p = pct(num(d.pagado), num(d.total)), pend = deudaPend(d), mesesF = num(d.cuota) ? Math.ceil(pend / num(d.cuota)) : null, paidM = (d.pagosMes || []).includes(curMonth);
     return `<div class="card"><h3><span>${DEUDA_TIPOS[d.tipo].split(' ')[0]} ${esc(d.nombre)}</span>${pend <= 0 ? '<span class="chip ok">🎉 Saldada</span>' : paidM ? '<span class="chip ok">✓ Cuota del mes</span>' : d.dia ? `<span class="chip">día ${d.dia}</span>` : ''}</h3><p class="muted small" style="margin:0 0 8px">${DEUDA_TIPOS[d.tipo].slice(2)} ${d.acreedor ? '· ' + esc(d.acreedor) : ''} ${d.tasa ? `· ${d.tasa}%` : ''}</p><div class="progress ${p >= 100 ? 'ok' : ''}"><div style="width:${Math.min(100, p)}%"></div></div><div class="kv section-gap"><span>${d.tipo === 'medeben' ? 'Me falta cobrar' : d.tipo === 'san' ? 'Me falta aportar' : 'Pendiente'}</span><b class="${d.tipo === 'medeben' ? 'green' : 'red'}">${fmtRaw(pend, d.moneda)}</b></div><div class="kv"><span>Total</span><b>${fmtRaw(d.total, d.moneda)}</b></div>${d.cuota ? `<div class="kv"><span>Cuota</span><b>${fmtRaw(d.cuota, d.moneda)}${mesesF ? ` · faltan ${mesesF}` : ''}</b></div>` : ''}${d.turno ? `<div class="kv"><span>🎉 Mi turno</span><b>${d.turno.split('-').reverse().join('/')} ${daysUntil(d.turno) >= 0 ? `(en ${daysUntil(d.turno)} días)` : ''}</b></div>` : ''}${d.notas ? `<p class="muted small">${esc(d.notas)}</p>` : ''}<div class="btn-row">${pend > 0 ? `<button class="btn sm success" data-abo="${d.id}">${d.tipo === 'medeben' ? '💰 Me pagaron' : '💸 Abonar'}</button>` : ''}<button class="btn sm" data-edd="${d.id}">✏️ Editar</button></div></div>`; };
   return `<div class="page-head"><div><h1 class="page-title">🤝 Deudas, préstamos y sanes</h1><p class="muted">Lo que debes, lo que te deben y tus sanes</p></div><button class="btn primary" id="addDeuda">➕ Agregar</button></div>
-  <div class="grid g3">${stat('🔻 Debo en total', `<span class="red">${fmt(totDebo)}</span>`)}${stat('📆 Cuotas al mes', fmt(cuotas), t.i ? `${ratio.toFixed(0)}% de tus ingresos ${ratio > 35 ? '⚠️ alto' : '👍'}` : '')}${stat('💰 Me deben', `<span class="green">${fmt(meDeben.reduce((a, d) => a + toDOP(deudaPend(d), d.moneda), 0))}</span>`)}</div>
+  <div class="grid g3 stats-row">${stat('🔻 Debo en total', `<span class="red">${fmt(totDebo)}</span>`)}${stat('📆 Cuotas al mes', fmt(cuotas), t.i ? `${ratio.toFixed(0)}% de tus ingresos ${ratio > 35 ? '⚠️ alto' : '👍'}` : '')}${stat('💰 Me deben', `<span class="green">${fmt(meDeben.reduce((a, d) => a + toDOP(deudaPend(d), d.moneda), 0))}</span>`)}</div>
   ${debo.length > 1 ? `<div class="tip section-gap"><span class="e">❄️</span><div><b>Método bola de nieve:</b> paga primero <b>${esc(debo.filter(d => deudaPend(d) > 0).sort((a, b) => toDOP(deudaPend(a), a.moneda) - toDOP(deudaPend(b), b.moneda))[0]?.nombre || '—')}</b> (la más pequeña) y luego pasa esa cuota a la siguiente. O la de mayor interés primero (método avalancha): <b>${esc(debo.filter(d => deudaPend(d) > 0).sort((a, b) => num(b.tasa) - num(a.tasa))[0]?.nombre || '—')}</b>.</div></div>` : ''}
   <h3 class="section-gap">🔻 Lo que debo</h3><div class="grid g3">${debo.length ? debo.map(card).join('') : `<div class="card" style="grid-column:1/-1">${empty('🙌', 'Sin deudas registradas. ¡Bendición!')}</div>`}</div>
   <h3 class="section-gap">💰 Lo que me deben</h3><div class="grid g3">${meDeben.length ? meDeben.map(card).join('') : `<div class="card" style="grid-column:1/-1">${empty('💰', 'Anota a quién le prestaste para que no se te olvide')}</div>`}</div>`;
@@ -790,6 +809,7 @@ V.deudas.after = () => {
 V.ajustes = () => `<div class="page-head"><div><h1 class="page-title">⚙️ Ajustes y respaldo</h1><p class="muted">Tus datos, tus reglas</p></div></div>
   <div class="grid g2">
     ${syncCardHtml()}
+    ${pushCardHtml()}
     <div class="card"><h3>👫 General</h3><form class="form" id="setForm">
       <label>Nombre 1<input name="nombre1" value="${esc(S.settings.nombre1)}"></label><label>Nombre 2<input name="nombre2" value="${esc(S.settings.nombre2)}"></label>
       <label>Mostrar montos en<select name="moneda">${opts({ DOP: 'RD$ Pesos dominicanos', USD: 'US$ Dólares' }, S.settings.moneda)}</select></label>
@@ -804,12 +824,13 @@ V.ajustes = () => `<div class="page-head"><div><h1 class="page-title">⚙️ Aju
       <h3 class="section-gap">📊 Exportar a Excel</h3><div class="btn-row"><button class="btn" id="expCsv">⬇️ Movimientos (CSV)</button><button class="btn" id="expCsvR">⬇️ Rifas (CSV)</button><button class="btn" id="expCsvMc">⬇️ MegaClientes (CSV)</button></div></div>
     <div class="card"><h3>🧪 Datos</h3><p class="muted small">Carga datos de ejemplo para ver cómo funciona todo (no son tus datos reales). Luego bórralos y empieza con lo tuyo.</p>
       <div class="btn-row"><button class="btn" id="demo">🧪 Cargar datos de ejemplo</button><button class="btn danger" id="wipe">🗑️ Borrar todo</button></div>
-      <p class="muted small section-gap">Yudiahorro v1 · hecho con 💜 para la casa de ${esc(S.settings.nombre1)} & ${esc(S.settings.nombre2)}</p></div>
+      <p class="muted small section-gap">Yudiahorro · hecho con 💜 para la casa de ${esc(S.settings.nombre1)} & ${esc(S.settings.nombre2)}</p></div>
   </div>`;
 const download = (name, text, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
 const csv = rows => '\ufeff' + rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
 V.ajustes.after = () => {
   syncCardAfter();
+  pushCardAfter();
   $('#saveSet').onclick = () => { const f = $('#setForm').elements; S.settings.nombre1 = f.nombre1.value.trim() || 'Warmi'; S.settings.nombre2 = f.nombre2.value.trim() || 'Yudith'; S.settings.moneda = f.moneda.value; S.settings.tasa = num(f.tasa.value) || 1; S.settings.efectivo = num(f.efectivo.value); save(); render(); toast('✓ Ajustes guardados'); };
   document.querySelectorAll('[data-theme-set]').forEach(b => b.onclick = () => { S.settings.theme = b.dataset.themeSet; save(); applyTheme(); render(); });
   $('#setPin').onclick = () => form('🔒 Nuevo PIN', [{ k: 'p', label: 'PIN de 4 dígitos', type: 'password', req: true }], {}, v => { if (!/^\d{4}$/.test(v.p)) { toast('El PIN debe ser de 4 números'); return; } S.settings.pin = hash(v.p); toast('🔒 PIN activado'); });
@@ -1051,10 +1072,10 @@ const Sync = {
   async connect(code, mode) {
     code = normCode(code); if (code.length < 8) { toast('El código debe tener al menos 8 caracteres'); return; }
     this.conf = { code, ver: 0, dirty: true }; this.id = null; this.key = null; this.saveConf();
-    await this.run(mode || 'force'); render();
+    await this.run(mode || 'force'); if (typeof Push !== 'undefined') Push.onFamily(this.id); render();
     if (this.status === 'ok') toast('☁️ ¡Dispositivo conectado!');
   },
-  disconnect() { this.conf = {}; this.id = null; this.key = null; this.saveConf(); this.setStatus('off'); render(); toast('Este dispositivo ya no se sincroniza'); }
+  disconnect() { const old = this.id; this.conf = {}; this.id = null; this.key = null; this.saveConf(); this.setStatus('off'); if (typeof Push !== 'undefined') Push.onFamilyGone(old); render(); toast('Este dispositivo ya no se sincroniza'); }
 };
 function applyRemote(merged) {
   S = merged; S.settings = Object.assign(blank().settings, S.settings);
@@ -1123,6 +1144,154 @@ function initSync() {
   window.yudiSync = Sync; // para pruebas desde la consola
 }
 
+
+/* ---------- PWA y notificaciones (sin montos) ---------- */
+const PUSH_KEY = 'yudiahorro_push';
+const VAPID_PUBLIC = 'BKQ8Fz_4dYBhtQ79MNBFQG8mmWa-rDyVFVHkA3BiR06RS0cV1rLK-1if3gWRQW2ha3hWwYiMnP6xIvRrGTPQhIo';
+const urlB64 = s => { const p = '='.repeat((4 - s.length % 4) % 4); const b = (s + p).replace(/-/g, '+').replace(/_/g, '/'); const raw = atob(b); const o = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) o[i] = raw.charCodeAt(i); return o; };
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+function reminderList() {
+  const items = [], today = todayStr(), end = addDays(today, 60);
+  const months = [today.slice(0, 7), addMonths(today.slice(0, 7), 1), addMonths(today.slice(0, 7), 2)];
+  S.pagos.filter(p => p.activo !== false).forEach(p => months.forEach(m => {
+    if ((p.pagados || []).includes(m)) return;
+    const f = dueDate(p.dia, m);
+    if (f >= today && f <= end) items.push({ key: 'pago:' + p.id + ':' + f, date: f, kind: 'pago', label: String(p.nombre || 'Pago').slice(0, 80), path: 'pagos' });
+  }));
+  S.deudas.filter(d => d.tipo !== 'medeben' && deudaPend(d) > 0 && num(d.dia) > 0).forEach(d => months.forEach(m => {
+    if ((d.pagosMes || []).includes(m)) return;
+    const f = dueDate(d.dia, m);
+    if (f >= today && f <= end) items.push({ key: 'deuda:' + d.id + ':' + f, date: f, kind: 'deuda', label: String(d.nombre || 'Cuota').slice(0, 80), path: 'deudas' });
+  }));
+  S.rifas.filter(r => !r.ganador && r.fecha && r.fecha >= today && r.fecha <= end).forEach(r => items.push({ key: 'rifa:' + r.id + ':' + r.fecha, date: r.fecha, kind: 'rifa', label: String(r.nombre || 'Rifa').slice(0, 80), path: 'rifas' }));
+  return items;
+}
+const Push = {
+  conf: (() => { try { return Object.assign({ kinds: { pago: true, deuda: true, rifa: true }, early: 1, hour: 8, enabled: false, family: '', endpoint: '' }, JSON.parse(localStorage.getItem(PUSH_KEY) || '{}')); } catch { return { kinds: { pago: true, deuda: true, rifa: true }, early: 1, hour: 8, enabled: false, family: '', endpoint: '' }; } })(),
+  save() { localStorage.setItem(PUSH_KEY, JSON.stringify(this.conf)); },
+  family() { return (Sync.on && Sync.id) || this.conf.family || ''; },
+  async ensureFamily() {
+    if (this.family()) return this.family();
+    const id = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, '0')).join('');
+    this.conf.family = id; this.save(); return id;
+  },
+  statusText() {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) return 'Este navegador no admite notificaciones tipo app.';
+    if (isIOS() && !isStandalone()) return 'En el iPhone, las notificaciones solo llegan si abres Yudiahorro desde el ícono en la pantalla de inicio (no desde Safari).';
+    if (Notification.permission === 'denied') return 'Las notificaciones están bloqueadas para este sitio. Actívalas en Ajustes del teléfono.';
+    if (this.conf.enabled && Notification.permission === 'granted') return '✅ Notificaciones activas en este dispositivo.';
+    return 'Aún no están activadas en este dispositivo.';
+  },
+  async registerSW() {
+    if (!('serviceWorker' in navigator)) return null;
+    try { return await navigator.serviceWorker.register('./sw.js'); } catch (e) { console.warn('SW', e); return null; }
+  },
+  async subscribe() {
+    const reg = await this.registerSW();
+    if (!reg || !reg.pushManager) throw new Error('Este dispositivo no admite notificaciones push');
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('No se dio permiso');
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(VAPID_PUBLIC) });
+    const family = await this.ensureFamily();
+    const json = sub.toJSON();
+    const body = { family, subscription: json, enabled: true, kinds: this.conf.kinds, early: this.conf.early, hour: this.conf.hour };
+    const res = await fetch(SYNC_URL + '/v1/push/subscribe', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error('No se pudo registrar (' + res.status + ')');
+    this.conf.enabled = true; this.conf.endpoint = json.endpoint; this.conf.family = family; this.save();
+    await this.syncSchedule(true);
+  },
+  async unsubscribe() {
+    const family = this.family();
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+      if (family && this.conf.endpoint) await fetch(SYNC_URL + '/v1/push/subscribe', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family, endpoint: this.conf.endpoint }) });
+    } catch { /* ignore */ }
+    this.conf.enabled = false; this.conf.endpoint = ''; this.save();
+  },
+  async updatePrefs() {
+    this.save();
+    if (!this.conf.enabled || !this.conf.endpoint) return;
+    const family = this.family(); if (!family) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    const json = sub ? sub.toJSON() : { endpoint: this.conf.endpoint, keys: {} };
+    if (!json.keys || !json.keys.p256dh) return;
+    await fetch(SYNC_URL + '/v1/push/subscribe', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family, subscription: json, enabled: true, kinds: this.conf.kinds, early: this.conf.early, hour: this.conf.hour }) });
+  },
+  _t: null,
+  syncSchedule(force) {
+    clearTimeout(this._t);
+    this._t = setTimeout(() => this._upload().catch(() => {}), force ? 0 : 1500);
+  },
+  async _upload() {
+    if (!this.conf.enabled) return;
+    const family = this.family(); if (!family || !navigator.onLine) return;
+    await fetch(SYNC_URL + '/v1/push/schedule', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family, items: reminderList() }) });
+  },
+  async onFamily(id) {
+    if (!id) return;
+    const prev = this.conf.family;
+    this.conf.family = id; this.save();
+    if (this.conf.enabled) {
+      if (prev && prev !== id && this.conf.endpoint) {
+        try { await fetch(SYNC_URL + '/v1/push/subscribe', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family: prev, endpoint: this.conf.endpoint }) }); } catch { /* ignore */ }
+      }
+      try { await this.subscribe(); } catch { await this.updatePrefs(); await this.syncSchedule(true); }
+    }
+  },
+  async onFamilyGone(oldId) {
+    if (this.conf.enabled && oldId && this.conf.endpoint) {
+      try { await fetch(SYNC_URL + '/v1/push/subscribe', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family: oldId, endpoint: this.conf.endpoint }) }); } catch { /* ignore */ }
+    }
+    const id = [...crypto.getRandomValues(new Uint8Array(32))].map(x => x.toString(16).padStart(2, '0')).join('');
+    this.conf.family = id; this.save();
+    if (this.conf.enabled) { try { await this.subscribe(); } catch { /* ignore */ } }
+  },
+  async test() {
+    if (!this.conf.enabled || !this.conf.endpoint) throw new Error('Activa las notificaciones primero');
+    const res = await fetch(SYNC_URL + '/v1/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ family: this.family(), endpoint: this.conf.endpoint }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+  }
+};
+window.yudiPush = Push;
+
+function pushCardHtml() {
+  const c = Push.conf, st = Push.statusText();
+  const iosWarn = isIOS() && !isStandalone();
+  const hourOpts = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${+c.hour === h ? 'selected' : ''}>${pad(h)}:00</option>`).join('');
+  return `<div class="card" id="pushCard"><h3>🔔 Notificaciones</h3>
+    <p class="muted small">${esc(st)}</p>
+    ${iosWarn ? `<div class="tip alert-row"><span class="e">📱</span><div>Para que te lleguen al centro de notificaciones como una app, agrégala a la pantalla de inicio: toca <b>Compartir</b> → <b>Agregar a inicio</b>, ábrela desde ahí y entonces activa las notificaciones.</div></div>` : ''}
+    <div class="btn-row">${c.enabled && Notification.permission === 'granted' ? `<button class="btn success" id="pushOff">🔕 Desactivar en este dispositivo</button><button class="btn primary" id="pushTest">🔔 Enviar prueba</button>` : `<button class="btn primary" id="pushOn" ${iosWarn ? 'disabled' : ''}>🔔 Activar notificaciones</button>`}</div>
+    ${c.enabled ? `<div class="section-gap">
+      <p class="small" style="margin:0 0 8px"><b>¿De qué te aviso?</b> (el aviso lleva el nombre, nunca montos)</p>
+      <label class="check"><input type="checkbox" data-pk="pago" ${c.kinds.pago !== false ? 'checked' : ''}> 📅 Pagos fijos y suscripciones</label>
+      <label class="check"><input type="checkbox" data-pk="deuda" ${c.kinds.deuda !== false ? 'checked' : ''}> 🤝 Cuotas de deudas y sanes</label>
+      <label class="check"><input type="checkbox" data-pk="rifa" ${c.kinds.rifa !== false ? 'checked' : ''}> 🎟️ Sorteos de rifas</label>
+      <div class="form section-gap" style="margin-top:12px">
+        <label>¿Cuándo?<select id="pushEarly"><option value="1" ${+c.early !== 0 ? 'selected' : ''}>1 día antes</option><option value="0" ${+c.early === 0 ? 'selected' : ''}>El mismo día</option></select></label>
+        <label>Hora (Rep. Dominicana)<select id="pushHour">${hourOpts}</select></label>
+      </div>
+    </div>` : `<p class="muted small">Por defecto te avisamos a las 8:00 a.m. (hora de Santo Domingo), un día antes. Puedes cambiarlo cuando las actives.</p>`}
+  </div>`;
+}
+function pushCardAfter() {
+  const on = $('#pushOn'); if (on) on.onclick = async () => { try { on.disabled = true; await Push.subscribe(); toast('🔔 Notificaciones activadas'); render(); } catch (e) { toast('⚠️ ' + (e.message || e)); on.disabled = false; } };
+  const off = $('#pushOff'); if (off) off.onclick = () => confirmDo('Este dispositivo dejará de recibir avisos. Los demás no cambian.', async () => { await Push.unsubscribe(); toast('🔕 Desactivadas aquí'); render(); });
+  const te = $('#pushTest'); if (te) te.onclick = async () => { try { te.disabled = true; await Push.test(); toast('🔔 Prueba enviada. Revisa las notificaciones'); } catch (e) { toast('⚠️ ' + (e.message || e)); } finally { te.disabled = false; } };
+  document.querySelectorAll('[data-pk]').forEach(b => b.onchange = () => { Push.conf.kinds[b.dataset.pk] = b.checked; Push.updatePrefs(); Push.syncSchedule(); });
+  const e = $('#pushEarly'); if (e) e.onchange = () => { Push.conf.early = +e.value; Push.updatePrefs(); };
+  const h = $('#pushHour'); if (h) h.onchange = () => { Push.conf.hour = +h.value; Push.updatePrefs(); };
+}
+async function initPwa() {
+  await Push.registerSW();
+  if (Push.conf.enabled) Push.syncSchedule();
+}
+
 /* ---------- Render ---------- */
 function render() {
   charts.forEach(c => c.destroy()); charts = [];
@@ -1130,11 +1299,13 @@ function render() {
   $('#monthLabel').textContent = monthName(curMonth);
   $('#hello').textContent = `${S.settings.nombre1} & ${S.settings.nombre2}`;
   renderNav();
-  $('#main').innerHTML = V[view]();
+  $('#main').innerHTML = groupTabs() + V[view]();
   if (V[view].after) V[view].after();
   document.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => b.dataset.quick === 'ingreso' ? editIngreso() : editGasto());
 }
-applyTheme(); render(); lockScreen(); initSync();
+if (GROUPS[view]) view = defaultTab(view); if (!V[view]) view = 'resumen'; rememberTab(view);
+applyTheme(); render(); lockScreen(); initSync(); initPwa();
+
 function initSyncLink() { const m = location.hash.match(/^#sync=(.+)$/); if (m) { const code = normCode(decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + '#ajustes'); view = 'ajustes'; render(); if (!(Sync.on && Sync.conf.code === code)) syncCardAfter.ask(code); } }
 window.addEventListener('load', () => { if (view === 'resumen') render(); }); // re-dibuja gráficos cuando Chart.js cargue
 })();
