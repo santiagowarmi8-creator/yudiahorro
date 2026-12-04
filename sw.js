@@ -1,5 +1,5 @@
 /* Yudiahorro service worker: app shell + push */
-const VERSION = 'yudiahorro-2026-12-03-avisos';
+const VERSION = 'yudiahorro-2026-12-03-safearea';
 const SHELL = [
   './', './index.html', './app.js', './styles.css', './manifest.json',
   './icon-192.png', './icon-512.png', './icon-512-maskable.png', './apple-touch-icon.png', './logo.png'
